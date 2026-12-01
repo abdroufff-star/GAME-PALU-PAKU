@@ -1,0 +1,6 @@
+{
+  "name": "Paku & Palu — Co-op Bengkel Kayu",
+  "description": "Game web 2D Local Co-op Puzzle Platformer bertema bengkel kayu yang terinspirasi dari It Takes Two, menampilkan Cody (Paku) dan May (Palu) melewati 3 level kerja sama.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
