@@ -209,6 +209,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           </>
         )}
+
+        <p className="mt-4 pt-3 border-t border-[#6e4526]/50 text-[11px] font-semibold tracking-wider text-[#d6b38c]">
+          Game buatan ARUNIKA
+        </p>
       </div>
     </div>
   );

@@ -53,6 +53,13 @@ export interface JoinRoomResult {
   playerNames: PlayerNames;
 }
 
+export interface WaitingRoomSummary {
+  code: string;
+  hostName: string;
+  createdAt: number;
+  levelNumber: number;
+}
+
 export interface RoomErrorResult {
   ok: false;
   errorCode: 'ROOM_FULL' | 'ROOM_NOT_FOUND' | 'INVALID_CODE' | 'SERVER_CAPACITY';
@@ -123,6 +130,29 @@ export class RoomManager {
 
   getClientAssignment(clientId: string): { code: string; role: PlayerId } | undefined {
     return this.clientRoom.get(clientId);
+  }
+
+  /**
+   * Lists open rooms currently waiting for Player 2 (HP 2), exposing ONLY
+   * non-sensitive lobby metadata (no tokens or internal client IDs).
+   */
+  listWaitingRooms(limit = 6): WaitingRoomSummary[] {
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+    const waiting: WaitingRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      const codyOnline = Boolean(room.seats.cody?.connected);
+      const mayOnline = Boolean(room.seats.may?.connected);
+      if (codyOnline && !mayOnline) {
+        waiting.push({
+          code: room.code,
+          hostName: room.seats.cody?.displayName ?? DEFAULT_PLAYER_NAMES.cody,
+          createdAt: room.createdAt,
+          levelNumber: room.world.levelIndex + 1,
+        });
+      }
+    }
+    waiting.sort((a, b) => b.createdAt - a.createdAt);
+    return waiting.slice(0, safeLimit);
   }
 
   /**

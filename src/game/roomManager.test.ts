@@ -172,3 +172,30 @@ test('Custom player names persist across sequential level progression and WhatsA
   const expiredJoin = mgr.joinRoom('hp-late', host.room.code, undefined, 400_000 + 11 * 60 * 1000 + 10);
   assert.equal(expiredJoin.ok, false);
 });
+
+test('listWaitingRooms exposes newly created room codes for HP 2 automatically and hides full rooms', () => {
+  const mgr = new RoomManager();
+  assert.deepEqual(mgr.listWaitingRooms(), []);
+
+  const room1 = mgr.createRoom('hp1-a', 1000, 'Andi');
+  const room2 = mgr.createRoom('hp1-b', 2000, 'Budi');
+  assert.equal(room1.ok, true);
+  assert.equal(room2.ok, true);
+  if (!room1.ok || !room2.ok) return;
+
+  const openBeforeJoin = mgr.listWaitingRooms();
+  assert.equal(openBeforeJoin.length, 2);
+  assert.equal(openBeforeJoin[0].code, room2.room.code, 'Newest waiting room should appear first for HP 2');
+  assert.equal(openBeforeJoin[0].hostName, 'Budi');
+  assert.equal(openBeforeJoin[1].code, room1.room.code);
+  assert.equal('reconnectToken' in openBeforeJoin[0], false, 'Public lobby list must never expose tokens');
+
+  // Once HP 2 joins room2, room2 disappears from open waiting list
+  const joined = mgr.joinRoom('hp2-b', room2.room.code, undefined, 2500, 'Sari');
+  assert.equal(joined.ok, true);
+
+  const openAfterJoin = mgr.listWaitingRooms();
+  assert.equal(openAfterJoin.length, 1);
+  assert.equal(openAfterJoin[0].code, room1.room.code);
+});
+

@@ -131,6 +131,12 @@ async function startServer() {
     res.json({ ok: true, activeRooms: manager.getRoomCount() });
   });
 
+  // Public waiting-room discovery so HP 2 automatically receives HP 1's newly created code
+  app.get('/api/online/open-rooms', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, rooms: manager.listWaitingRooms(6) });
+  });
+
   // =========================================================================
   // Seamless HTTP Real-Time Fallback API (for mobile proxies / in-app browsers
   // where WebSocket upgrades are blocked or dropped)

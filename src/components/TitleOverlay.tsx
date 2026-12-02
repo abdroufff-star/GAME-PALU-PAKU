@@ -4,6 +4,13 @@ import type { OnlineSessionInfo } from '../game/netClient';
 import { MAX_PLAYER_NAME_LENGTH, normalizeRoomCode } from '../game/netProtocol';
 import type { PlayerNames } from '../game/types';
 
+interface OpenRoomItem {
+  code: string;
+  hostName: string;
+  createdAt: number;
+  levelNumber: number;
+}
+
 interface TitleOverlayProps {
   localNames: PlayerNames;
   onChangeLocalNames: (names: PlayerNames) => void;
@@ -38,11 +45,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onLeaveOnlineRoom,
 }) => {
   const normalizedInvite = normalizeRoomCode(initialRoomCode);
+  const hasInviteCode = normalizedInvite.length >= 4;
+
   const [tab, setTab] = useState<'local' | 'online'>(
-    normalizedInvite || onlineSession ? 'online' : 'local'
+    hasInviteCode || onlineSession ? 'online' : 'local'
   );
   const [joinCode, setJoinCode] = useState<string>(normalizedInvite);
-  const [copied, setCopied] = useState(false);
+  const [userEditedCode, setUserEditedCode] = useState<boolean>(false);
+  const [openRooms, setOpenRooms] = useState<OpenRoomItem[]>([]);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
     if (onlineSession) {
@@ -50,19 +62,71 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     }
   }, [onlineSession]);
 
+  // Automatically discover open rooms created by HP 1 so HP 2 receives the code immediately
+  useEffect(() => {
+    if (tab !== 'online' || onlineSession) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const fetchOpenRooms = async () => {
+      try {
+        const resp = await fetch('/api/online/open-rooms', { cache: 'no-store' });
+        if (!resp.ok || cancelled) return;
+        const data = (await resp.json()) as { ok?: boolean; rooms?: OpenRoomItem[] };
+        if (cancelled || !data?.ok || !Array.isArray(data.rooms)) return;
+        setOpenRooms(data.rooms);
+      } catch {
+        // Ignore transient network hiccups while polling lobby list
+      }
+    };
+
+    void fetchOpenRooms();
+    const timer = window.setInterval(() => {
+      void fetchOpenRooms();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tab, onlineSession]);
+
+  // Auto-fill HP 2 room code when HP 1 opens a waiting room
+  useEffect(() => {
+    if (hasInviteCode || userEditedCode || onlineSession) return;
+    if (openRooms.length > 0) {
+      setJoinCode(openRooms[0].code);
+    } else {
+      setJoinCode('');
+    }
+  }, [openRooms, hasInviteCode, userEditedCode, onlineSession]);
+
   const inviteUrl =
     onlineSession && typeof window !== 'undefined'
       ? `${window.location.origin}/?room=${encodeURIComponent(onlineSession.code)}`
       : '';
 
+  const handleCopyCode = async () => {
+    if (!onlineSession) return;
+    try {
+      await navigator.clipboard.writeText(onlineSession.code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      setCopiedCode(false);
+    }
+  };
+
   const handleCopyInvite = async () => {
     if (!inviteUrl) return;
     try {
       await navigator.clipboard.writeText(inviteUrl);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
     } catch {
-      setCopied(false);
+      setCopiedLink(false);
     }
   };
 
@@ -91,7 +155,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     }
   };
 
-  const hasInviteCode = normalizedInvite.length >= 4;
+  const autoRoom = !hasInviteCode && openRooms.length > 0 ? openRooms[0] : null;
+  const prioritizeJoin = hasInviteCode || Boolean(autoRoom);
 
   const renderCreateRoomCard = (compact: boolean) => (
     <div
@@ -107,7 +172,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           Penembak Paku (Biru)
         </h2>
         <p className="text-xs text-[#c7ae93] leading-relaxed">
-          Buat ruang di Level 1 lalu kirim link atau kode ke HP temanmu.
+          Otomatis membuat kode untuk HP 2 dan langsung muncul di HP temanmu.
         </p>
       </div>
       <button
@@ -139,16 +204,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           className={`text-[11px] font-bold tracking-wide mb-0.5 ${
             prominent ? 'text-[#6ee7b7]' : 'text-[#fca5a5]'
           }`}
+          data-testid="join-room-banner"
         >
-          {prominent ? 'UNDANGAN TEMAN DITEMUKAN · HP 2' : 'HP 2 · GABUNG RUANG'}
+          {hasInviteCode
+            ? 'UNDANGAN TEMAN DITEMUKAN · HP 2'
+            : autoRoom
+              ? `KODE OTOMATIS DARI ${autoRoom.hostName.toUpperCase()} · HP 2`
+              : 'HP 2 · GABUNG RUANG'}
         </div>
         <h2 className="font-display text-base font-extrabold text-[#fef3c7] mb-1">
           Palu &amp; Ayunan (Merah)
         </h2>
         <label htmlFor="room-code-input" className="block text-xs text-[#c7ae93] mb-1.5">
           {prominent
-            ? 'Kode ruang sudah terisi otomatis. Tulis namamu lalu ketuk tombol gabung:'
-            : 'Kode 5 huruf dari HP temanmu:'}
+            ? 'Kode ruang untuk HP 2 sudah terisi otomatis. Ketuk tombol gabung di bawah:'
+            : 'Kode 5 huruf otomatis muncul saat HP 1 membuat ruang, atau ketik manual:'}
         </label>
         <input
           id="room-code-input"
@@ -158,11 +228,36 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           autoCapitalize="characters"
           autoComplete="off"
           maxLength={8}
-          placeholder="Contoh: K7M4P"
+          placeholder="Menunggu kode HP 1 / ketik kode"
           value={joinCode}
-          onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-          className="w-full px-3 py-1.5 rounded-lg bg-[#2d1a0f] border border-[#8c5a33] text-[#fef3c7] font-mono-num text-base font-bold tracking-widest uppercase placeholder:text-[#8b6b50] placeholder:tracking-normal placeholder:font-normal focus:outline-none focus:border-[#fde047]"
+          onChange={(e) => {
+            setUserEditedCode(true);
+            setJoinCode(normalizeRoomCode(e.target.value));
+          }}
+          className="w-full px-3 py-1.5 rounded-lg bg-[#2d1a0f] border border-[#8c5a33] text-[#fef3c7] font-mono-num text-base font-bold tracking-widest uppercase placeholder:text-[#8b6b50] placeholder:tracking-normal placeholder:font-normal placeholder:text-xs focus:outline-none focus:border-[#fde047]"
         />
+
+        {openRooms.length > 1 && (
+          <div className="flex flex-wrap gap-1.5 mt-2" data-testid="open-rooms-list">
+            {openRooms.map((room) => (
+              <button
+                key={room.code}
+                type="button"
+                onClick={() => {
+                  setUserEditedCode(true);
+                  setJoinCode(room.code);
+                }}
+                className={`px-2 py-1 rounded text-[11px] font-bold border cursor-pointer ${
+                  joinCode === room.code
+                    ? 'bg-[#10b981]/25 border-[#6ee7b7] text-[#a7f3d0]'
+                    : 'bg-[#23140b] border-[#6e4526] text-[#d6bfa6] hover:text-[#fef3c7]'
+                }`}
+              >
+                {room.code} · {room.hostName}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <button
         type="submit"
@@ -196,9 +291,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         {/* Bespoke Workshop Wooden & Brass Plaque Title Emblem */}
         <svg
           viewBox="0 0 540 154"
-          className="w-full max-w-[330px] sm:max-w-[400px] h-auto mb-2.5 shrink-0"
+          className="w-full max-w-[330px] sm:max-w-[400px] h-auto mb-1.5 shrink-0"
           role="img"
-          aria-label="Paku & Palu — Co-op Bengkel Kayu 100 Level"
+          aria-label="Paku & Palu — Co-op Bengkel Kayu 100 Level oleh ARUNIKA"
         >
           <defs>
             <linearGradient id="plaqueWood" x1="0" y1="0" x2="0" y2="1">
@@ -283,6 +378,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             CO-OP BENGKEL KAYU · {TOTAL_LEVELS} MISI BERURUTAN
           </text>
         </svg>
+
+        {/* Creator Credit */}
+        <p
+          data-testid="arunika-credit"
+          className="text-xs sm:text-sm font-display font-bold tracking-[0.14em] uppercase text-[#fde68a] mb-2.5"
+        >
+          Game buatan ARUNIKA
+        </p>
 
         {/* Mode Switcher Tabs */}
         <div
@@ -448,7 +551,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   />
                 </div>
 
-                {hasInviteCode ? (
+                {prioritizeJoin ? (
                   <div className="flex flex-col gap-3">
                     {renderJoinRoomForm(true)}
                     {renderCreateRoomCard(true)}
@@ -461,7 +564,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 )}
 
                 <p className="text-[11px] text-[#c7ae93] text-center">
-                  Pastikan kedua HP membuka link aplikasi yang sama. Misi berjalan berurutan dari Level 1 sampai Level {TOTAL_LEVELS}.
+                  Pastikan kedua HP membuka link aplikasi yang sama. Begitu HP 1 membuat ruang, kode otomatis muncul di HP 2.
                 </p>
               </>
             ) : (
@@ -469,8 +572,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <div className="flex flex-col gap-3" data-testid="online-waiting-room">
                 <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-[#6e4526]/60">
                   <div>
-                    <div className="text-[10px] font-semibold tracking-wider text-[#d6b38c]">
-                      KODE RUANG CO-OP
+                    <div className="text-[10px] font-semibold tracking-wider text-[#6ee7b7]">
+                      KODE OTOMATIS UNTUK HP 2
                     </div>
                     <div
                       className="font-mono-num text-2xl sm:text-3xl font-extrabold tracking-[0.2em] text-[#fde047]"
@@ -479,14 +582,22 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       {onlineSession.code}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="btn-copy-code"
+                      onClick={handleCopyCode}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#2d1a0f] hover:bg-[#472916] text-[#fde68a] text-xs font-bold border border-[#8c5a33] cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedCode ? 'Kode Tersalin!' : 'Salin Kode'}
+                    </button>
                     <button
                       type="button"
                       data-testid="btn-copy-invite"
                       onClick={handleCopyInvite}
-                      className="px-3 py-1.5 rounded-lg bg-[#472916] hover:bg-[#5c361e] text-[#fef3c7] text-xs font-bold border border-[#a46c3b] cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#472916] hover:bg-[#5c361e] text-[#fef3c7] text-xs font-bold border border-[#a46c3b] cursor-pointer whitespace-nowrap"
                     >
-                      {copied ? 'Link Tersalin!' : 'Salin Link'}
+                      {copiedLink ? 'Link Tersalin!' : 'Salin Link'}
                     </button>
                     <button
                       type="button"
@@ -497,6 +608,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Auto-code info for HP 2 */}
+                {!onlineSession.players.may && (
+                  <p className="text-[11px] text-[#a7f3d0] bg-[#0f2419]/75 border border-[#10b981]/50 rounded-lg px-3 py-1.5 text-center">
+                    Kode <strong className="font-mono-num text-[#fde047]">{onlineSession.code}</strong> otomatis tampil di tab Online HP 2 — teman tinggal ketuk Gabung!
+                  </p>
+                )}
 
                 {/* Inline Live Rename Inside Lobby */}
                 <div className="flex items-center gap-2">
@@ -611,11 +729,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </div>
         )}
 
-        {/* Bottom Safe-Margin Flat Control Hint */}
+        {/* Bottom Safe-Margin Flat Control Hint & Creator Credit */}
         <p className="text-[11px] sm:text-xs text-[#cbb196] text-center mt-3">
           {tab === 'online'
-            ? 'Nama otomatis tampil di atas kepala karakter & tersinkron ke HP teman'
-            : 'Ubah nama pemain sesukamu · P Jeda · R Ulang · M Suara'}
+            ? 'Nama otomatis tampil di atas kepala karakter & tersinkron ke HP teman · Game buatan ARUNIKA'
+            : 'Ubah nama pemain sesukamu · P Jeda · R Ulang · M Suara · Game buatan ARUNIKA'}
         </p>
       </div>
     </div>
