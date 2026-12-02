@@ -68,7 +68,7 @@ export default function App() {
   const autostart = searchParams?.get('autostart') === '1';
   const initialRoomCode = normalizeRoomCode(searchParams?.get('room') ?? '');
 
-  const initialLevelParam = Number(searchParams?.get('level'));
+  const initialLevelParam = autostart ? Number(searchParams?.get('level')) : NaN;
   const startLevelIdx =
     Number.isInteger(initialLevelParam) &&
     initialLevelParam >= 1 &&
@@ -80,7 +80,6 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [localNames, setLocalNames] = useState<PlayerNames>({ ...DEFAULT_PLAYER_NAMES });
   const [onlineName, setOnlineName] = useState<string>('');
-  const [selectedLevelIndex, setSelectedLevelIndex] = useState<number>(startLevelIdx);
   const [onlineSession, setOnlineSession] = useState<OnlineSessionInfo | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [onlineBusy, setOnlineBusy] = useState(false);
@@ -101,9 +100,6 @@ export default function App() {
 
   const onlineNameRef = useRef<string>(onlineName);
   onlineNameRef.current = onlineName;
-
-  const selectedLevelRef = useRef<number>(selectedLevelIndex);
-  selectedLevelRef.current = selectedLevelIndex;
 
   const hudRef = useRef<HudSnapshot>(hud);
   hudRef.current = hud;
@@ -136,18 +132,22 @@ export default function App() {
     setHud(snap);
   }, []);
 
-  // Preview chosen level on background canvas while on Title Screen
-  const handleSelectLocalLevel = useCallback(
-    (levelIndex: number) => {
-      const clamped = Math.max(0, Math.min(LEVELS.length - 1, levelIndex));
-      setSelectedLevelIndex(clamped);
-      if (!onlineSessionRef.current && phaseRef.current === 'title') {
-        worldRef.current = createWorld(clamped, undefined, getSanitizedLocalNames());
-        syncHudNow();
+  const syncRoomUrlParam = useCallback((code: string | null) => {
+    if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') {
+      return;
+    }
+    try {
+      const url = new URL(window.location.href);
+      if (code) {
+        url.searchParams.set('room', code);
+      } else {
+        url.searchParams.delete('room');
       }
-    },
-    [getSanitizedLocalNames, syncHudNow]
-  );
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore history API restrictions in sandboxed frames
+    }
+  }, []);
 
   // Reflect local name edits live onto the background preview canvas too
   const handleChangeLocalNames = useCallback(
@@ -164,18 +164,36 @@ export default function App() {
     [syncHudNow]
   );
 
-  // Initialize Online WebSocket client once
+  // Initialize Online Dual-Transport (WS + HTTP fallback) client once
   useEffect(() => {
     const client = new OnlineGameClient({
-      onStatus: (status) => {
-        setOnlineSession((prev) => (prev ? { ...prev, status } : prev));
+      onStatus: (status, transport) => {
+        setOnlineSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                status,
+                transport: transport ?? prev.transport,
+              }
+            : prev
+        );
         if (status === 'disconnected') {
           setOnlineBusy(false);
         }
       },
-      onRoomJoined: ({ code, role, levelIndex, phase: roomPhase, players, playerNames, snapshot }) => {
+      onRoomJoined: ({
+        code,
+        role,
+        levelIndex,
+        phase: roomPhase,
+        players,
+        playerNames,
+        snapshot,
+        transport,
+      }) => {
         setOnlineBusy(false);
         setOnlineError(null);
+        syncRoomUrlParam(code);
         worldRef.current = applyWorldSnapshot(worldRef.current, snapshot);
         syncHudNow();
         setFrozenStats({ ...worldRef.current.stats });
@@ -187,6 +205,7 @@ export default function App() {
           playerNames,
           phase: roomPhase,
           status: 'connected',
+          transport,
         });
         setPhase(roomPhase);
         if (detectTouchViewport()) {
@@ -234,10 +253,10 @@ export default function App() {
     });
     netClientRef.current = client;
     return () => {
-      client.disconnect();
+      client.destroy();
       netClientRef.current = null;
     };
-  }, [syncHudNow]);
+  }, [syncHudNow, syncRoomUrlParam]);
 
   // Mirror game state to document.body.dataset.state
   useEffect(() => {
@@ -255,22 +274,23 @@ export default function App() {
       document.activeElement.blur();
     }
     netClientRef.current?.disconnect();
+    syncRoomUrlParam(null);
     setOnlineSession(null);
     setOnlineError(null);
     setOnlineBusy(false);
     clearInputs();
-    worldRef.current = createWorld(selectedLevelRef.current, undefined, getSanitizedLocalNames());
+    worldRef.current = createWorld(0, undefined, getSanitizedLocalNames());
     syncHudNow();
     setPhase('playing');
     document.body.dataset.state = 'playing';
-  }, [clearInputs, getSanitizedLocalNames, syncHudNow]);
+  }, [clearInputs, getSanitizedLocalNames, syncHudNow, syncRoomUrlParam]);
 
   const handleCreateRoom = useCallback(() => {
     audio.unlock();
     setOnlineError(null);
     setOnlineBusy(true);
     const chosenName = onlineNameRef.current.trim() || undefined;
-    netClientRef.current?.createRoom(selectedLevelRef.current, chosenName);
+    netClientRef.current?.createRoom(chosenName);
   }, []);
 
   const handleJoinRoom = useCallback((code: string) => {
@@ -287,12 +307,6 @@ export default function App() {
     }
   }, []);
 
-  const handleSelectOnlineLevel = useCallback((levelIndex: number) => {
-    if (onlineSessionRef.current) {
-      netClientRef.current?.selectLevel(levelIndex);
-    }
-  }, []);
-
   const handleStartOnlineMatch = useCallback(() => {
     audio.unlock();
     clearInputs();
@@ -302,13 +316,14 @@ export default function App() {
   const handleLeaveOnlineRoom = useCallback(() => {
     clearInputs();
     netClientRef.current?.disconnect();
+    syncRoomUrlParam(null);
     setOnlineSession(null);
     setOnlineError(null);
     setOnlineBusy(false);
-    worldRef.current = createWorld(selectedLevelRef.current, undefined, getSanitizedLocalNames());
+    worldRef.current = createWorld(0, undefined, getSanitizedLocalNames());
     syncHudNow();
     setPhase('title');
-  }, [clearInputs, getSanitizedLocalNames, syncHudNow]);
+  }, [clearInputs, getSanitizedLocalNames, syncHudNow, syncRoomUrlParam]);
 
   const restartCurrentLevel = useCallback(() => {
     audio.unlock();
@@ -349,7 +364,6 @@ export default function App() {
     }
     const prev = worldRef.current;
     const nextIdx = Math.min(LEVELS.length - 1, prev.levelIndex + 1);
-    setSelectedLevelIndex(nextIdx);
     worldRef.current = createWorld(nextIdx, prev.stats, getSanitizedLocalNames());
     syncHudNow();
     setPhase('playing');
@@ -366,7 +380,6 @@ export default function App() {
       netClientRef.current?.sendControl('play_again');
       return;
     }
-    setSelectedLevelIndex(0);
     worldRef.current = createWorld(0, undefined, getSanitizedLocalNames());
     syncHudNow();
     setPhase('playing');
@@ -672,8 +685,6 @@ export default function App() {
         <TitleOverlay
           localNames={localNames}
           onChangeLocalNames={handleChangeLocalNames}
-          selectedLevelIndex={selectedLevelIndex}
-          onSelectLevelIndex={handleSelectLocalLevel}
           onStartLocal={startNewLocalGame}
           initialRoomCode={initialRoomCode}
           onlineName={onlineName}
@@ -684,7 +695,6 @@ export default function App() {
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           onUpdateOnlineName={handleUpdateOnlineName}
-          onSelectOnlineLevel={handleSelectOnlineLevel}
           onStartOnlineMatch={handleStartOnlineMatch}
           onLeaveOnlineRoom={handleLeaveOnlineRoom}
         />

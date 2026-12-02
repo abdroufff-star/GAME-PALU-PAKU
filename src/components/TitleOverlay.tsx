@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CHAPTERS, LEVELS, TOTAL_LEVELS } from '../game/levels';
+import { TOTAL_LEVELS } from '../game/levels';
 import type { OnlineSessionInfo } from '../game/netClient';
 import { MAX_PLAYER_NAME_LENGTH, normalizeRoomCode } from '../game/netProtocol';
 import type { PlayerNames } from '../game/types';
@@ -7,8 +7,6 @@ import type { PlayerNames } from '../game/types';
 interface TitleOverlayProps {
   localNames: PlayerNames;
   onChangeLocalNames: (names: PlayerNames) => void;
-  selectedLevelIndex: number;
-  onSelectLevelIndex: (levelIndex: number) => void;
   onStartLocal: () => void;
   initialRoomCode: string;
   onlineName: string;
@@ -19,7 +17,6 @@ interface TitleOverlayProps {
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
   onUpdateOnlineName: (name: string) => void;
-  onSelectOnlineLevel: (levelIndex: number) => void;
   onStartOnlineMatch: () => void;
   onLeaveOnlineRoom: () => void;
 }
@@ -27,8 +24,6 @@ interface TitleOverlayProps {
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   localNames,
   onChangeLocalNames,
-  selectedLevelIndex,
-  onSelectLevelIndex,
   onStartLocal,
   initialRoomCode,
   onlineName,
@@ -39,14 +34,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onCreateRoom,
   onJoinRoom,
   onUpdateOnlineName,
-  onSelectOnlineLevel,
   onStartOnlineMatch,
   onLeaveOnlineRoom,
 }) => {
+  const normalizedInvite = normalizeRoomCode(initialRoomCode);
   const [tab, setTab] = useState<'local' | 'online'>(
-    initialRoomCode || onlineSession ? 'online' : 'local'
+    normalizedInvite || onlineSession ? 'online' : 'local'
   );
-  const [joinCode, setJoinCode] = useState<string>(normalizeRoomCode(initialRoomCode));
+  const [joinCode, setJoinCode] = useState<string>(normalizedInvite);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -54,19 +49,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       setTab('online');
     }
   }, [onlineSession]);
-
-  const activeLevelIdx = onlineSession ? onlineSession.levelIndex : selectedLevelIndex;
-  const activeLevel = LEVELS[activeLevelIdx] ?? LEVELS[0];
-  const activeChapterIdx = Math.min(CHAPTERS.length - 1, Math.floor(activeLevelIdx / 10));
-
-  const setLevelSafe = (nextIdx: number) => {
-    const clamped = Math.max(0, Math.min(TOTAL_LEVELS - 1, nextIdx));
-    if (onlineSession) {
-      onSelectOnlineLevel(clamped);
-    } else {
-      onSelectLevelIndex(clamped);
-    }
-  };
 
   const inviteUrl =
     onlineSession && typeof window !== 'undefined'
@@ -109,85 +91,112 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     }
   };
 
-  const renderLevelPicker = (testIdPrefix: string) => (
-    <div
-      className="w-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#6e4526]/80 bg-[#1b100a] px-3 py-2"
-      data-testid={`${testIdPrefix}-level-picker`}
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="text-[10px] font-bold tracking-wider text-[#d6b38c] uppercase shrink-0">
-          LEVEL
-        </span>
-        <select
-          aria-label="Pilih Bab"
-          data-testid={`${testIdPrefix}-chapter-select`}
-          value={activeChapterIdx}
-          onChange={(e) => setLevelSafe(Number(e.target.value) * 10)}
-          className="px-2 py-1 rounded bg-[#2d1a0f] border border-[#8c5a33] text-xs font-semibold text-[#f5c989] focus:outline-none focus:border-[#fde047] cursor-pointer"
-        >
-          {CHAPTERS.map((ch) => (
-            <option key={ch.index} value={ch.index}>
-              Bab {ch.index + 1}: {ch.name} ({ch.startLevel}–{ch.endLevel})
-            </option>
-          ))}
-        </select>
-      </div>
+  const hasInviteCode = normalizedInvite.length >= 4;
 
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          aria-label="Level Sebelumnya"
-          onClick={() => setLevelSafe(activeLevelIdx - 1)}
-          disabled={activeLevelIdx <= 0}
-          className="w-7 h-7 rounded bg-[#3b2214] hover:bg-[#52311c] disabled:opacity-40 text-[#fef3c7] font-bold text-sm border border-[#8c5a33] cursor-pointer"
-        >
-          −
-        </button>
-        <select
-          aria-label="Pilih Nomor Level 1 sampai 100"
-          data-testid={`${testIdPrefix}-level-select`}
-          value={activeLevelIdx}
-          onChange={(e) => setLevelSafe(Number(e.target.value))}
-          className="px-2 py-1 rounded bg-[#2d1a0f] border border-[#8c5a33] font-mono-num text-xs font-bold text-[#fef3c7] focus:outline-none focus:border-[#fde047] cursor-pointer"
-        >
-          {LEVELS.map((lv) => (
-            <option key={lv.index} value={lv.index}>
-              Lv {lv.index + 1}/{TOTAL_LEVELS} · {lv.name}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          aria-label="Level Berikutnya"
-          onClick={() => setLevelSafe(activeLevelIdx + 1)}
-          disabled={activeLevelIdx >= TOTAL_LEVELS - 1}
-          className="w-7 h-7 rounded bg-[#3b2214] hover:bg-[#52311c] disabled:opacity-40 text-[#fef3c7] font-bold text-sm border border-[#8c5a33] cursor-pointer"
-        >
-          +
-        </button>
+  const renderCreateRoomCard = (compact: boolean) => (
+    <div
+      className={`flex flex-col justify-between gap-2.5 p-3 rounded-lg border border-[#3b82f6]/40 bg-[#1c130d] ${
+        compact ? 'sm:flex-row sm:items-center' : ''
+      }`}
+    >
+      <div>
+        <div className="text-[11px] font-bold text-[#93c5fd] tracking-wide mb-0.5">
+          {compact ? 'ATAU BUAT RUANG BARU' : 'HP 1 · BUAT RUANG'}
+        </div>
+        <h2 className="font-display text-base font-extrabold text-[#fef3c7] mb-1">
+          Penembak Paku (Biru)
+        </h2>
+        <p className="text-xs text-[#c7ae93] leading-relaxed">
+          Buat ruang di Level 1 lalu kirim link atau kode ke HP temanmu.
+        </p>
       </div>
-      <div className="w-full text-[11px] text-[#c7ae93] truncate">
-        <strong className="text-[#fde68a]">Level {activeLevelIdx + 1}/100:</strong> {activeLevel.name} — {activeLevel.subtitle}
-      </div>
+      <button
+        type="button"
+        data-testid="btn-create-room"
+        disabled={onlineBusy}
+        onClick={onCreateRoom}
+        className={`${
+          compact ? 'sm:w-auto px-5' : 'w-full px-4'
+        } py-2.5 rounded-lg bg-[#2563eb] hover:bg-[#3b82f6] disabled:opacity-60 text-white font-display font-extrabold text-sm border border-[#93c5fd] cursor-pointer whitespace-nowrap shrink-0`}
+      >
+        {onlineBusy ? 'Menghubungkan...' : 'Buat Ruang Online'}
+      </button>
     </div>
+  );
+
+  const renderJoinRoomForm = (prominent: boolean) => (
+    <form
+      onSubmit={handleJoinSubmit}
+      className={`flex flex-col justify-between gap-2.5 p-3.5 rounded-lg border ${
+        prominent
+          ? 'border-[#10b981] bg-[#0f2419]/85 shadow-[0_0_0_1px_rgba(16,185,129,0.25)]'
+          : 'border-[#ef4444]/40 bg-[#1c130d]'
+      }`}
+      data-testid="join-room-form"
+    >
+      <div>
+        <div
+          className={`text-[11px] font-bold tracking-wide mb-0.5 ${
+            prominent ? 'text-[#6ee7b7]' : 'text-[#fca5a5]'
+          }`}
+        >
+          {prominent ? 'UNDANGAN TEMAN DITEMUKAN · HP 2' : 'HP 2 · GABUNG RUANG'}
+        </div>
+        <h2 className="font-display text-base font-extrabold text-[#fef3c7] mb-1">
+          Palu &amp; Ayunan (Merah)
+        </h2>
+        <label htmlFor="room-code-input" className="block text-xs text-[#c7ae93] mb-1.5">
+          {prominent
+            ? 'Kode ruang sudah terisi otomatis. Tulis namamu lalu ketuk tombol gabung:'
+            : 'Kode 5 huruf dari HP temanmu:'}
+        </label>
+        <input
+          id="room-code-input"
+          data-testid="input-room-code"
+          type="text"
+          inputMode="text"
+          autoCapitalize="characters"
+          autoComplete="off"
+          maxLength={8}
+          placeholder="Contoh: K7M4P"
+          value={joinCode}
+          onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+          className="w-full px-3 py-1.5 rounded-lg bg-[#2d1a0f] border border-[#8c5a33] text-[#fef3c7] font-mono-num text-base font-bold tracking-widest uppercase placeholder:text-[#8b6b50] placeholder:tracking-normal placeholder:font-normal focus:outline-none focus:border-[#fde047]"
+        />
+      </div>
+      <button
+        type="submit"
+        data-testid="btn-join-room"
+        disabled={onlineBusy || joinCode.length < 4}
+        className={`w-full py-2.5 px-4 rounded-lg disabled:opacity-50 font-display font-extrabold text-sm cursor-pointer whitespace-nowrap ${
+          prominent
+            ? 'bg-[#10b981] hover:bg-[#34d399] text-[#052e16] border-2 border-[#a7f3d0] shadow-[0_4px_0_#065f46]'
+            : 'bg-[#dc2626] hover:bg-[#ef4444] text-white border border-[#fca5a5]'
+        }`}
+      >
+        {onlineBusy
+          ? 'Bergabung...'
+          : prominent && joinCode.length >= 4
+            ? `Gabung ke Ruang ${joinCode}`
+            : 'Gabung Ruang'}
+      </button>
+    </form>
   );
 
   return (
     <div
-      className="fixed inset-0 z-20 flex flex-col items-center justify-between px-4 sm:px-6 py-3 sm:py-6 overflow-y-auto"
+      className="fixed inset-0 z-20 flex flex-col items-center justify-start px-4 sm:px-6 py-4 sm:py-6 overflow-y-auto"
       style={{
         background:
           'linear-gradient(180deg, rgba(20, 11, 6, 0.88) 0%, rgba(24, 14, 8, 0.78) 52%, rgba(16, 9, 5, 0.92) 100%)',
       }}
     >
-      <div className="h-0.5 shrink-0" />
-
       {/* Center Focal Lockup */}
-      <div className="w-full max-w-2xl flex flex-col items-center text-center my-auto">
+      <div className="w-full max-w-2xl flex flex-col items-center text-center pb-4">
         {/* Bespoke Workshop Wooden & Brass Plaque Title Emblem */}
         <svg
           viewBox="0 0 540 154"
-          className="w-full max-w-[350px] sm:max-w-[410px] h-auto mb-2.5"
+          className="w-full max-w-[330px] sm:max-w-[400px] h-auto mb-2.5 shrink-0"
           role="img"
           aria-label="Paku & Palu — Co-op Bengkel Kayu 100 Level"
         >
@@ -271,13 +280,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               letterSpacing: '0.08em',
             }}
           >
-            CO-OP BENGKEL KAYU · 100 LEVEL · LOKAL &amp; ONLINE 2 HP
+            CO-OP BENGKEL KAYU · {TOTAL_LEVELS} MISI BERURUTAN
           </text>
         </svg>
 
         {/* Mode Switcher Tabs */}
         <div
-          className="inline-grid grid-cols-2 gap-1.5 p-1 rounded-xl border border-[#8c5a33]/80 mb-3"
+          className="inline-grid grid-cols-2 gap-1.5 p-1 rounded-xl border border-[#8c5a33]/80 mb-3 shrink-0"
           style={{ backgroundColor: 'rgba(28, 16, 9, 0.94)' }}
           role="tablist"
           aria-label="Mode Permainan"
@@ -393,8 +402,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 </div>
               </div>
 
-              {/* 100-Level Selector */}
-              {renderLevelPicker('local')}
+              {/* Sequential Mission Notice (No level picker) */}
+              <div className="rounded-lg border border-[#6e4526]/70 bg-[#1b100a] px-3 py-2 text-xs text-[#d6bfa6] text-center">
+                <strong className="text-[#fde68a]">Misi Berurutan:</strong> Selesaikan tantangan satu per satu dari Level 1 sampai Level {TOTAL_LEVELS}.
+              </div>
             </div>
 
             <button
@@ -403,7 +414,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               onClick={onStartLocal}
               className="px-8 py-3 rounded-lg bg-[#d97706] hover:bg-[#ea8c16] active:scale-[0.98] text-[#1a0d05] font-display text-base sm:text-lg font-extrabold tracking-tight border-2 border-[#fef08a] shadow-[0_5px_0_#78350f] transition-transform duration-150 cursor-pointer whitespace-nowrap shrink-0"
             >
-              Mulai Level {selectedLevelIndex + 1} (Lokal)
+              Mulai Misi — Level 1
             </button>
           </div>
         )}
@@ -437,73 +448,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   />
                 </div>
 
-                {/* Pick starting level (1-100) before creating room */}
-                {renderLevelPicker('online-pre')}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {/* Create Room -> P1 (Blue) */}
-                  <div className="flex flex-col justify-between gap-2.5 p-3 rounded-lg border border-[#3b82f6]/40 bg-[#1c130d]">
-                    <div>
-                      <div className="text-[11px] font-bold text-[#93c5fd] tracking-wide mb-0.5">
-                        HP 1 · BUAT RUANG
-                      </div>
-                      <h2 className="font-display text-base font-extrabold text-[#fef3c7] mb-1">
-                        Penembak Paku (Biru)
-                      </h2>
-                      <p className="text-xs text-[#c7ae93] leading-relaxed">
-                        Buat ruang di Level {selectedLevelIndex + 1}/100 lalu kirim link ke HP temanmu.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="btn-create-room"
-                      disabled={onlineBusy}
-                      onClick={onCreateRoom}
-                      className="w-full py-2.5 px-4 rounded-lg bg-[#2563eb] hover:bg-[#3b82f6] disabled:opacity-60 text-white font-display font-extrabold text-sm border border-[#93c5fd] cursor-pointer whitespace-nowrap"
-                    >
-                      {onlineBusy ? 'Menghubungkan...' : 'Buat Ruang Online'}
-                    </button>
+                {hasInviteCode ? (
+                  <div className="flex flex-col gap-3">
+                    {renderJoinRoomForm(true)}
+                    {renderCreateRoomCard(true)}
                   </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {renderCreateRoomCard(false)}
+                    {renderJoinRoomForm(false)}
+                  </div>
+                )}
 
-                  {/* Join Room -> P2 (Red) */}
-                  <form
-                    onSubmit={handleJoinSubmit}
-                    className="flex flex-col justify-between gap-2.5 p-3 rounded-lg border border-[#ef4444]/40 bg-[#1c130d]"
-                  >
-                    <div>
-                      <div className="text-[11px] font-bold text-[#fca5a5] tracking-wide mb-0.5">
-                        HP 2 · GABUNG RUANG
-                      </div>
-                      <h2 className="font-display text-base font-extrabold text-[#fef3c7] mb-1">
-                        Palu &amp; Ayunan (Merah)
-                      </h2>
-                      <label htmlFor="room-code-input" className="block text-xs text-[#c7ae93] mb-1.5">
-                        Kode 5 huruf dari HP temanmu:
-                      </label>
-                      <input
-                        id="room-code-input"
-                        data-testid="input-room-code"
-                        type="text"
-                        inputMode="text"
-                        autoCapitalize="characters"
-                        autoComplete="off"
-                        maxLength={8}
-                        placeholder="Contoh: K7M4P"
-                        value={joinCode}
-                        onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#2d1a0f] border border-[#8c5a33] text-[#fef3c7] font-mono-num text-base font-bold tracking-widest uppercase placeholder:text-[#8b6b50] placeholder:tracking-normal placeholder:font-normal focus:outline-none focus:border-[#fde047]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      data-testid="btn-join-room"
-                      disabled={onlineBusy || joinCode.length < 4}
-                      className="w-full py-2.5 px-4 rounded-lg bg-[#dc2626] hover:bg-[#ef4444] disabled:opacity-50 text-white font-display font-extrabold text-sm border border-[#fca5a5] cursor-pointer whitespace-nowrap"
-                    >
-                      {onlineBusy ? 'Bergabung...' : 'Gabung Ruang'}
-                    </button>
-                  </form>
-                </div>
+                <p className="text-[11px] text-[#c7ae93] text-center">
+                  Pastikan kedua HP membuka link aplikasi yang sama. Misi berjalan berurutan dari Level 1 sampai Level {TOTAL_LEVELS}.
+                </p>
               </>
             ) : (
               /* Active Waiting Room Lobby */
@@ -612,8 +571,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Live Synced 100-Level Picker inside Online Lobby */}
-                {renderLevelPicker('online-lobby')}
+                {/* Sequential Mission Banner (No Level Picker) */}
+                <div className="rounded-lg border border-[#6e4526]/70 bg-[#1b100a] px-3 py-2 text-xs text-[#d6bfa6] text-center">
+                  <strong className="text-[#fde68a]">Misi Berurutan:</strong>{' '}
+                  Mulai dari Level {onlineSession.levelIndex + 1} / {TOTAL_LEVELS} — selesaikan satu per satu bersama teman!
+                </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <button
@@ -630,8 +592,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     className="flex-1 sm:flex-none px-6 py-2 rounded-lg bg-[#10b981] hover:bg-[#34d399] text-[#052e16] font-display text-sm sm:text-base font-extrabold border-2 border-[#a7f3d0] shadow-[0_4px_0_#065f46] cursor-pointer whitespace-nowrap"
                   >
                     {onlineSession.players.cody && onlineSession.players.may
-                      ? `Mulai Level ${onlineSession.levelIndex + 1}!`
-                      : `Masuk Level ${onlineSession.levelIndex + 1} (Tunggu di Dalam)`}
+                      ? 'Mulai Misi Co-op!'
+                      : 'Masuk Bengkel (Tunggu Teman)'}
                   </button>
                 </div>
               </div>
@@ -648,14 +610,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             )}
           </div>
         )}
-      </div>
 
-      {/* Bottom Safe-Margin Flat Control Hint */}
-      <p className="text-[11px] sm:text-xs text-[#cbb196] text-center mt-2">
-        {tab === 'online'
-          ? 'Nama otomatis tampil di atas kepala karakter & tersinkron ke HP teman · 100 Level Co-op'
-          : 'Ubah nama pemain & pilih Level 1–100 sesukamu · P Jeda · R Ulang · M Suara'}
-      </p>
+        {/* Bottom Safe-Margin Flat Control Hint */}
+        <p className="text-[11px] sm:text-xs text-[#cbb196] text-center mt-3">
+          {tab === 'online'
+            ? 'Nama otomatis tampil di atas kepala karakter & tersinkron ke HP teman'
+            : 'Ubah nama pemain sesukamu · P Jeda · R Ulang · M Suara'}
+        </p>
+      </div>
     </div>
   );
 };

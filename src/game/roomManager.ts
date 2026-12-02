@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { LEVELS } from './levels.ts';
 import {
-  clampLevelIndex,
   createEmptyNetInput,
   DEFAULT_PLAYER_NAMES,
   isValidRoomCode,
@@ -19,7 +18,8 @@ import { createEmptyInput, createWorld, stepWorld } from './physics.ts';
 import type { CoOpInput, GamePhase, PlayerId, PlayerNames, SoundEvent, WorldState } from './types.ts';
 
 export const MAX_ROOMS = 200;
-export const ROOM_IDLE_TTL_MS = 15 * 60 * 1000;
+export const EMPTY_ROOM_GRACE_MS = 10 * 60 * 1000; // 10 min grace while sharing invite on WhatsApp
+export const ROOM_IDLE_TTL_MS = 30 * 60 * 1000;
 
 export interface RoomSeat {
   clientId: string | null;
@@ -111,6 +111,12 @@ export class RoomManager {
     return this.rooms.get(normalizeRoomCode(code));
   }
 
+  getRoomForClient(clientId: string): OnlineRoom | undefined {
+    const assignment = this.clientRoom.get(clientId);
+    if (!assignment) return undefined;
+    return this.rooms.get(assignment.code);
+  }
+
   getAllRooms(): IterableIterator<OnlineRoom> {
     return this.rooms.values();
   }
@@ -119,9 +125,11 @@ export class RoomManager {
     return this.clientRoom.get(clientId);
   }
 
+  /**
+   * Creates a new sequential co-op room starting strictly at Level 1 (index 0).
+   */
   createRoom(
     clientId: string,
-    levelIndex = 0,
     now = Date.now(),
     rawName?: string
   ): JoinRoomResult | RoomErrorResult {
@@ -136,7 +144,6 @@ export class RoomManager {
       };
     }
 
-    const safeLevel = clampLevelIndex(levelIndex);
     const code = generateRoomCode(this.rooms);
     const codySeat = createSeat(clientId, 'cody', rawName, now);
     const playerNames: PlayerNames = {
@@ -147,7 +154,7 @@ export class RoomManager {
     const room: OnlineRoom = {
       code,
       phase: 'title',
-      world: createWorld(safeLevel, undefined, playerNames),
+      world: createWorld(0, undefined, playerNames),
       seats: {
         cody: codySeat,
         may: null,
@@ -192,7 +199,7 @@ export class RoomManager {
       return {
         ok: false,
         errorCode: 'ROOM_NOT_FOUND',
-        message: `Ruang "${code}" tidak ditemukan. Cek kembali kode dari temanmu.`,
+        message: `Ruang "${code}" tidak ditemukan. Pastikan kedua HP membuka link aplikasi yang sama dan cek kembali kodenya.`,
       };
     }
 
@@ -245,7 +252,7 @@ export class RoomManager {
       };
     }
 
-    // 3. Fallback: if Cody seat was abandoned and disconnected, let joiner take Cody
+    // 3. Fallback: if Cody seat was temporarily disconnected (e.g. host reloaded after WhatsApp), let joiner take Cody
     if (!room.seats.cody || !room.seats.cody.connected) {
       const seat = createSeat(clientId, 'cody', rawName, now);
       room.seats.cody = seat;
@@ -281,19 +288,6 @@ export class RoomManager {
     seat.displayName = safeName;
     room.world.playerNames[assignment.role] = safeName;
     seat.lastActiveAt = now;
-    room.lastActiveAt = now;
-    return room;
-  }
-
-  selectLevel(clientId: string, levelIndex: number, now = Date.now()): OnlineRoom | null {
-    const assignment = this.clientRoom.get(clientId);
-    if (!assignment) return null;
-    const room = this.rooms.get(assignment.code);
-    if (!room) return null;
-
-    const safeLevel = clampLevelIndex(levelIndex);
-    this.clearRoomInputs(room);
-    room.world = createWorld(safeLevel, undefined, getRoomPlayerNames(room));
     room.lastActiveAt = now;
     return room;
   }
@@ -462,7 +456,7 @@ export class RoomManager {
     for (const [code, room] of this.rooms.entries()) {
       const anyConnected = Boolean(room.seats.cody?.connected || room.seats.may?.connected);
       const idleMs = now - room.lastActiveAt;
-      if ((!anyConnected && idleMs > 60_000) || idleMs > ROOM_IDLE_TTL_MS) {
+      if ((!anyConnected && idleMs > EMPTY_ROOM_GRACE_MS) || idleMs > ROOM_IDLE_TTL_MS) {
         if (room.seats.cody?.clientId) this.clientRoom.delete(room.seats.cody.clientId);
         if (room.seats.may?.clientId) this.clientRoom.delete(room.seats.may.clientId);
         this.rooms.delete(code);

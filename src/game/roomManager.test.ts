@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyWorldSnapshot,
+  isValidHexToken,
   isValidRoomCode,
   normalizeRoomCode,
   parseClientMessage,
@@ -13,11 +14,12 @@ import { getRoomPresence, RoomManager } from './roomManager';
 test('Room creation, friend joining, reconnect token reclaim, and capacity guard work cleanly', () => {
   const mgr = new RoomManager();
 
-  const hostRes = mgr.createRoom('phone-a', 0, 1000);
+  const hostRes = mgr.createRoom('phone-a', 1000);
   assert.equal(hostRes.ok, true);
   if (!hostRes.ok) return;
 
   assert.equal(hostRes.role, 'cody');
+  assert.equal(hostRes.room.world.levelIndex, 0, 'Every room must start sequentially at Level 1');
   assert.equal(isValidRoomCode(hostRes.room.code), true);
   assert.deepEqual(hostRes.players, { cody: true, may: false });
 
@@ -48,7 +50,7 @@ test('Room creation, friend joining, reconnect token reclaim, and capacity guard
 
 test('Server-authoritative room simulation steps Cody and May independently from two phones and syncs snapshot cleanly', () => {
   const mgr = new RoomManager();
-  const host = mgr.createRoom('cody-phone', 0, 1000);
+  const host = mgr.createRoom('cody-phone', 1000);
   assert.equal(host.ok, true);
   if (!host.ok) return;
   const friend = mgr.joinRoom('may-phone', host.room.code, undefined, 1050);
@@ -95,11 +97,12 @@ test('Server-authoritative room simulation steps Cody and May independently from
   assert.equal(synced.stats.nailsFired, started.world.stats.nailsFired);
 });
 
-test('Client message parser strictly validates untrusted WebSocket payloads', () => {
+test('Client message parser strictly validates untrusted payloads and rejects level skipping', () => {
   assert.equal(parseClientMessage(null), null);
   assert.equal(parseClientMessage({ type: 'unknown' }), null);
   assert.equal(parseClientMessage({ type: 'join_room', code: '!' }), null);
   assert.equal(parseClientMessage({ type: 'control', action: 'drop_table' }), null);
+  assert.equal(parseClientMessage({ type: 'select_level', levelIndex: 10 }), null);
 
   const validJoin = parseClientMessage({ type: 'join_room', code: 'k7m4p' });
   assert.deepEqual(validJoin, {
@@ -113,19 +116,17 @@ test('Client message parser strictly validates untrusted WebSocket payloads', ()
   const validCtrl = parseClientMessage({ type: 'control', action: 'restart' });
   assert.deepEqual(validCtrl, { type: 'control', action: 'restart' });
 
-  const validLevel100 = parseClientMessage({ type: 'select_level', levelIndex: 99 });
-  assert.deepEqual(validLevel100, { type: 'select_level', levelIndex: 99 });
-  assert.equal(parseClientMessage({ type: 'select_level', levelIndex: 100 }), null);
-  assert.equal(parseClientMessage({ type: 'select_level', levelIndex: -1 }), null);
+  assert.equal(isValidHexToken('0123456789abcdef0123456789abcdef'), true);
+  assert.equal(isValidHexToken('not-valid!'), false);
 });
 
-test('Custom player names and 100-level selection sync cleanly across both online phones', () => {
+test('Custom player names persist across sequential level progression and WhatsApp-switch grace window', () => {
   const mgr = new RoomManager();
-  const host = mgr.createRoom('hp-1', 99, 1000, '  Raka\u0007   Pro  ');
+  const host = mgr.createRoom('hp-1', 1000, '  Raka\u0007   Pro  ');
   assert.equal(host.ok, true);
   if (!host.ok) return;
 
-  assert.equal(host.room.world.levelIndex, 99);
+  assert.equal(host.room.world.levelIndex, 0);
   assert.equal(host.playerNames.cody, 'Raka Pro');
 
   const friend = mgr.joinRoom('hp-2', host.room.code, undefined, 1050, 'Siti Cantik Banget Sekali');
@@ -137,22 +138,37 @@ test('Custom player names and 100-level selection sync cleanly across both onlin
   assert.equal(friend.room.world.playerNames.cody, 'Raka Pro');
   assert.equal(friend.room.world.playerNames.may, 'Siti Cantik Bang');
 
-  // Live rename inside lobby + switching to level 45 (index 44)
+  // Live rename inside lobby
   const renamed = mgr.setClientName('hp-2', 'Dina', 1100);
   assert.ok(renamed);
   assert.equal(renamed.world.playerNames.may, 'Dina');
 
-  const switched = mgr.selectLevel('hp-1', 44, 1150);
-  assert.ok(switched);
-  assert.equal(switched.world.levelIndex, 44);
-  assert.equal(switched.world.playerNames.cody, 'Raka Pro');
-  assert.equal(switched.world.playerNames.may, 'Dina');
+  // Start -> complete Level 1 -> advance sequentially to Level 2
+  mgr.handleControl('hp-1', 'start', 1200);
+  host.room.phase = 'levelclear';
+  const next = mgr.handleControl('hp-1', 'next_level', 1300);
+  assert.ok(next);
+  assert.equal(next.world.levelIndex, 1, 'next_level advances sequentially from Level 1 to Level 2');
+  assert.equal(next.phase, 'playing');
+  assert.deepEqual(next.world.playerNames, { cody: 'Raka Pro', may: 'Dina' });
 
-  // Snapshot round-trip preserves custom names and level 45
-  const snap = serializeWorldSnapshot(switched.world);
+  // Snapshot round-trip preserves custom names and Level 2
+  const snap = serializeWorldSnapshot(next.world);
   const clientWorld = createWorld(0);
   const synced = applyWorldSnapshot(clientWorld, snap);
-  assert.equal(synced.levelIndex, 44);
+  assert.equal(synced.levelIndex, 1);
   assert.deepEqual(synced.playerNames, { cody: 'Raka Pro', may: 'Dina' });
-});
 
+  // Both phones switch to WhatsApp for 5 minutes -> room must stay alive for reclaim!
+  mgr.detachClient('hp-1', 2000);
+  mgr.detachClient('hp-2', 2000);
+  mgr.pruneStaleRooms(2000 + 5 * 60 * 1000);
+  const hostReclaim = mgr.joinRoom('hp-1-back', host.room.code, host.reconnectToken, 2000 + 5 * 60 * 1000 + 10);
+  assert.equal(hostReclaim.ok, true, 'Room should survive 5-minute mobile background pause');
+
+  // After 11 minutes empty, room is cleaned up
+  mgr.detachClient('hp-1-back', 400_000);
+  mgr.pruneStaleRooms(400_000 + 11 * 60 * 1000);
+  const expiredJoin = mgr.joinRoom('hp-late', host.room.code, undefined, 400_000 + 11 * 60 * 1000 + 10);
+  assert.equal(expiredJoin.ok, false);
+});

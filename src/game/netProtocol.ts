@@ -1,4 +1,3 @@
-import { TOTAL_LEVELS } from './levels.ts';
 import { createWorld } from './physics.ts';
 import type {
   BridgeState,
@@ -104,10 +103,9 @@ export interface WorldSnapshot {
 }
 
 export type ClientMessage =
-  | { type: 'create_room'; levelIndex?: number; name?: string }
+  | { type: 'create_room'; name?: string }
   | { type: 'join_room'; code: string; reconnectToken?: string; name?: string }
   | { type: 'set_name'; name: string }
-  | { type: 'select_level'; levelIndex: number }
   | { type: 'input'; left: boolean; right: boolean; jump: boolean; action: boolean }
   | { type: 'control'; action: RoomControlAction }
   | { type: 'ping'; t: number };
@@ -148,6 +146,30 @@ export type ServerMessage =
       t: number;
     };
 
+export interface HttpRoomJoinedResponse {
+  ok: true;
+  clientToken: string;
+  code: string;
+  role: PlayerId;
+  reconnectToken: string;
+  phase: GamePhase;
+  levelIndex: number;
+  players: PresenceState;
+  playerNames: PlayerNames;
+  snapshot: WorldSnapshot;
+}
+
+export interface HttpPollResponse {
+  ok: true;
+  code: string;
+  phase: GamePhase;
+  levelIndex: number;
+  players: PresenceState;
+  playerNames: PlayerNames;
+  snapshot: WorldSnapshot;
+  sounds: SoundEvent[];
+}
+
 export function normalizeRoomCode(raw: string): string {
   return raw
     .toUpperCase()
@@ -157,6 +179,10 @@ export function normalizeRoomCode(raw: string): string {
 
 export function isValidRoomCode(code: string): boolean {
   return /^[A-Z2-9]{4,8}$/.test(code);
+}
+
+export function isValidHexToken(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^[a-f0-9]{16,64}$/i.test(raw);
 }
 
 /**
@@ -173,11 +199,6 @@ export function sanitizePlayerName(raw: unknown, fallback: string): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-export function clampLevelIndex(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
-  return Math.max(0, Math.min(TOTAL_LEVELS - 1, Math.floor(raw)));
-}
-
 export function createEmptyNetInput(): NetInputState {
   return { left: false, right: false, jump: false, action: false };
 }
@@ -190,42 +211,22 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
 
   switch (type) {
     case 'create_room': {
-      const levelIndex =
-        typeof msg.levelIndex === 'number' &&
-        Number.isInteger(msg.levelIndex) &&
-        msg.levelIndex >= 0 &&
-        msg.levelIndex < TOTAL_LEVELS
-          ? msg.levelIndex
-          : undefined;
       const name = typeof msg.name === 'string' ? msg.name.slice(0, 32) : undefined;
-      return { type: 'create_room', levelIndex, name };
+      return { type: 'create_room', name };
     }
     case 'join_room': {
       if (typeof msg.code !== 'string') return null;
       const code = normalizeRoomCode(msg.code);
       if (!isValidRoomCode(code)) return null;
-      const reconnectToken =
-        typeof msg.reconnectToken === 'string' &&
-        /^[a-f0-9]{16,64}$/i.test(msg.reconnectToken)
-          ? msg.reconnectToken
-          : undefined;
+      const reconnectToken = isValidHexToken(msg.reconnectToken)
+        ? msg.reconnectToken
+        : undefined;
       const name = typeof msg.name === 'string' ? msg.name.slice(0, 32) : undefined;
       return { type: 'join_room', code, reconnectToken, name };
     }
     case 'set_name': {
       if (typeof msg.name !== 'string') return null;
       return { type: 'set_name', name: msg.name.slice(0, 32) };
-    }
-    case 'select_level': {
-      if (
-        typeof msg.levelIndex !== 'number' ||
-        !Number.isInteger(msg.levelIndex) ||
-        msg.levelIndex < 0 ||
-        msg.levelIndex >= TOTAL_LEVELS
-      ) {
-        return null;
-      }
-      return { type: 'select_level', levelIndex: msg.levelIndex };
     }
     case 'input': {
       return {
